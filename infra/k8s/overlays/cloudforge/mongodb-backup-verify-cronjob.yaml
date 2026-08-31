@@ -84,6 +84,7 @@ spec:
                   ADMIN_URI="mongodb://${MONGODB_ROOT_USERNAME}:${MONGODB_ROOT_PASSWORD}@${MONGODB_HOST}/admin?authSource=admin"
                   REGISTRY_URI="mongodb://${MONGODB_ROOT_USERNAME}:${MONGODB_ROOT_PASSWORD}@${MONGODB_HOST}/${REGISTRY_DB_NAME}?authSource=admin"
                   TEST_URI="mongodb://127.0.0.1:27018/admin"
+                  TEST_RESTORE_URI="mongodb://127.0.0.1:27018"
 
                   until "${MONGO_SHELL}" "${TEST_URI}" --quiet --eval "db.adminCommand({ ping: 1 }).ok" | grep -q 1; do
                     echo "Waiting for temporary MongoDB test instance..."
@@ -119,7 +120,7 @@ spec:
                   fi
 
                   tmp_sizes_file="$(mktemp)"
-                  trap 'rm -f "${tmp_sizes_file}"' EXIT
+                  trap 'touch /tmp/verification-complete; rm -f "${tmp_sizes_file}"' EXIT
 
                   printf '%s\n' "${tenant_dbs}" | while IFS= read -r db; do
                     [ -n "${db}" ] || continue
@@ -160,12 +161,10 @@ spec:
                     [ -n "${db}" ] || continue
 
                     latest_object="$(
-                      mc ls --recursive "backup-target/${BUCKET_NAME}/${db}/" \
+                      mc find "backup-target/${BUCKET_NAME}/${db}/" --name '*.archive.gz' \
                         2>/dev/null \
-                        | awk '/\.archive\.gz$/ {print $1" "$2" "$NF}' \
                         | sort \
                         | tail -n1 \
-                        | awk '{print $3}'
                     )"
 
                     if [ -z "${latest_object}" ]; then
@@ -175,11 +174,11 @@ spec:
                     fi
 
                     local_archive="/tmp/${db}.archive.gz"
-                    mc cp "backup-target/${BUCKET_NAME}/${latest_object}" "${local_archive}" >/dev/null
+                    mc cp "${latest_object}" "${local_archive}" >/dev/null
 
                     scratch_db="${db}_verify_$(date -u +%Y%m%d%H%M%S)"
                     mongorestore \
-                      --uri="${TEST_URI}" \
+                      --uri="${TEST_RESTORE_URI}" \
                       --archive="${local_archive}" \
                       --gzip \
                       --nsFrom="${db}.*" \
@@ -240,10 +239,20 @@ spec:
               image: mongo:8.0
               imagePullPolicy: IfNotPresent
               command:
-                - sh
+                - bash
                 - -ceu
                 - |
-                  mongod --bind_ip_all --port 27018 --dbpath /scratchdb
+                  mongod --bind_ip_all --port 27018 --dbpath /scratchdb &
+                  mongod_pid=$!
+
+                  while kill -0 "${mongod_pid}" 2>/dev/null; do
+                    if [ -f /tmp/verification-complete ]; then
+                      exit 0
+                    fi
+                    sleep 2
+                  done
+
+                  wait "${mongod_pid}"
               resources:
                 requests:
                   cpu: 100m
@@ -254,6 +263,8 @@ spec:
               volumeMounts:
                 - name: scratchdb
                   mountPath: /scratchdb
+                - name: tmp
+                  mountPath: /tmp
           volumes:
             - name: tools
               emptyDir: {}
