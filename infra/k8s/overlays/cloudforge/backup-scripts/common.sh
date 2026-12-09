@@ -63,7 +63,7 @@ record_tenant() {
   if [ -n "$current_started" ]; then
     duration=$(( $(date -u +%s) - current_started ))
   fi
-  tenant_records+=("{\"name\":$(json_string "$current_name"),\"tier\":$(json_string "$current_tier"),\"archive\":${current_archive},\"archive_bytes\":${current_archive_bytes},\"logical_bytes\":${current_logical_bytes},\"source_count\":${current_source_count},\"restored_count\":${current_restored_count},\"duration_seconds\":${duration},\"status\":$(json_string "$current_status"),\"error\":$(json_string "$current_error")}")
+  tenant_records+=("{\"name\":$(json_string "$current_name"),\"tier\":$(json_string "$current_tier"),\"archive\":${current_archive},\"archive_bytes\":${current_archive_bytes:-null},\"logical_bytes\":${current_logical_bytes:-null},\"source_count\":${current_source_count:-null},\"restored_count\":${current_restored_count:-null},\"duration_seconds\":${duration},\"status\":$(json_string "$current_status"),\"error\":$(json_string "$current_error")}")
   current_name=
 }
 
