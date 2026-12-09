@@ -69,6 +69,15 @@ elif name == "mongosh":
             sys.exit(1)
     elif "countDocuments" in expr:
         restored = "getSiblingDB" in expr
+        failure = os.environ.get("FAIL_RESTORED_COUNT" if restored else "FAIL_SOURCE_COUNT")
+        if failure == "after_output":
+            print("3")
+            sys.exit(1)
+        if failure == "invalid":
+            print("not-a-number")
+            sys.exit(0)
+        if failure == "empty":
+            sys.exit(1)
         print(0 if os.environ.get("ZERO_COUNTS") else 4 if restored and os.environ.get("MISMATCH") else 3)
 '''
 
@@ -179,6 +188,22 @@ class JobTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         tenant = report["tenants"][0]
         self.assertEqual((tenant["logical_bytes"], tenant["source_count"], tenant["restored_count"]), (0, 0, 0))
+
+    def test_failed_count_queries_preserve_valid_partial_report(self):
+        for field in ("SOURCE", "RESTORED"):
+            for failure in ("empty", "invalid", "after_output"):
+                with self.subTest(field=field, failure=failure):
+                    result, report = self.run_job(
+                        "restore", TEST_TENANTS="vv_a", **{f"FAIL_{field}_COUNT": failure}
+                    )
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(report["status"], "failure")
+                    tenant = report["tenants"][0]
+                    self.assertEqual((tenant["name"], tenant["status"], tenant["archive_bytes"]),
+                                     ("vv_a", "failure", 7))
+                    self.assertEqual(tenant["source_count"], None if field == "SOURCE" else 3)
+                    self.assertIsNone(tenant["restored_count"])
+                    self.assertTrue((self.work / "verification-complete").exists())
 
     def test_restore_missing_and_mismatch_preserve_partial_details(self):
         result, report = self.run_job("restore", MISSING_DB="vv_b", MISMATCH="1")

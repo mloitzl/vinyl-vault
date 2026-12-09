@@ -70,17 +70,23 @@ for ((i=0; i<3; i++)); do
   current_archive="$(json_string "$object_key")"
   local_archive="$WORK_DIR/${db}.archive.gz"
   mc cp "$latest_object" "$local_archive" >/dev/null 2>&1
-  current_archive_bytes="$(number "$(wc -c < "$local_archive" | tr -d '[:space:]')")"
+  archive_bytes="$(wc -c < "$local_archive" | tr -d '[:space:]')"
+  archive_bytes="$(number "$archive_bytes")"
+  current_archive_bytes="$archive_bytes"
   scratch_db="$(json_string "$db")"
   "$MONGO_SHELL" "$TEST_URI" --quiet --eval "db.getSiblingDB(${scratch_db}).dropDatabase();" >/dev/null 2>&1
   mongorestore --uri="$TEST_RESTORE_URI" --archive="$local_archive" --gzip --drop >/dev/null 2>&1
-  current_source_count="$(number "$("$MONGO_SHELL" "mongodb://${MONGODB_ROOT_USERNAME}:${MONGODB_ROOT_PASSWORD}@${MONGODB_HOST}/$(uri_encode "$db")?authSource=admin" --quiet --eval '
+  source_count="$("$MONGO_SHELL" "mongodb://${MONGODB_ROOT_USERNAME}:${MONGODB_ROOT_PASSWORD}@${MONGODB_HOST}/$(uri_encode "$db")?authSource=admin" --quiet --eval '
     var total = 0; db.getCollectionNames().forEach(function(c) { total += db.getCollection(c).countDocuments({}); }); print(total);
-  ' 2>/dev/null | tail -n1 | tr -d '[:space:]')")"
-  current_restored_count="$(number "$("$MONGO_SHELL" "$TEST_URI" --quiet --eval "
+  ' 2>/dev/null | tail -n1 | tr -d '[:space:]')"
+  source_count="$(number "$source_count")"
+  current_source_count="$source_count"
+  restored_count="$("$MONGO_SHELL" "$TEST_URI" --quiet --eval "
     var target = db.getSiblingDB(${scratch_db}); var total = 0;
     target.getCollectionNames().forEach(function(c) { total += target.getCollection(c).countDocuments({}); }); print(total);
-  " 2>/dev/null | tail -n1 | tr -d '[:space:]')")"
+  " 2>/dev/null | tail -n1 | tr -d '[:space:]')"
+  restored_count="$(number "$restored_count")"
+  current_restored_count="$restored_count"
   if [ "$current_source_count" != "$current_restored_count" ]; then
     current_error=count_mismatch
     error=count_mismatch
