@@ -40,6 +40,12 @@ images:
     newTag: "8.0"
 
 configMapGenerator:
+  - name: mongodb-backup-scripts
+    files:
+      - backup-scripts/common.sh
+      - backup-scripts/backup.sh
+      - backup-scripts/restore.sh
+      - backup-scripts/sidecar.sh
   - name: app-config
     behavior: replace
     literals:
@@ -60,6 +66,123 @@ configMapGenerator:
       - OTEL_RESOURCE_ATTRIBUTES=deployment.environment=production
 
 patches:
+  # A retry must get a new pod name so its attempt report cannot overwrite a
+  # previous attempt. History limits must not prune Jobs before the 90d TTL.
+  - target:
+      kind: CronJob
+      name: mongodb-backup
+    patch: |-
+      - op: replace
+        path: /spec/successfulJobsHistoryLimit
+        value: 10000
+      - op: replace
+        path: /spec/failedJobsHistoryLimit
+        value: 10000
+      - op: add
+        path: /spec/jobTemplate/metadata
+        value:
+          labels:
+            vinylvault.cloudforge.cc/report-schema: v1
+      - op: replace
+        path: /spec/jobTemplate/spec/ttlSecondsAfterFinished
+        value: 7776000
+      - op: add
+        path: /spec/jobTemplate/spec/activeDeadlineSeconds
+        value: 86400
+      - op: replace
+        path: /spec/jobTemplate/spec/template/spec/restartPolicy
+        value: Never
+      - op: replace
+        path: /spec/jobTemplate/spec/template/spec/containers/0/command
+        value: ["bash", "/scripts/backup.sh"]
+      - op: add
+        path: /spec/jobTemplate/spec/template/spec/containers/0/env/-
+        value:
+          name: JOB_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.labels['batch.kubernetes.io/job-name']
+      - op: add
+        path: /spec/jobTemplate/spec/template/spec/containers/0/env/-
+        value:
+          name: POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+      - op: add
+        path: /spec/jobTemplate/spec/template/spec/containers/0/volumeMounts/-
+        value:
+          name: backup-scripts
+          mountPath: /scripts
+          readOnly: true
+      - op: add
+        path: /spec/jobTemplate/spec/template/spec/volumes/-
+        value:
+          name: backup-scripts
+          configMap:
+            name: mongodb-backup-scripts
+  - target:
+      kind: CronJob
+      name: mongodb-backup-verify
+    patch: |-
+      - op: replace
+        path: /spec/successfulJobsHistoryLimit
+        value: 10000
+      - op: replace
+        path: /spec/failedJobsHistoryLimit
+        value: 10000
+      - op: add
+        path: /spec/jobTemplate/metadata
+        value:
+          labels:
+            vinylvault.cloudforge.cc/report-schema: v1
+      - op: replace
+        path: /spec/jobTemplate/spec/ttlSecondsAfterFinished
+        value: 7776000
+      - op: add
+        path: /spec/jobTemplate/spec/activeDeadlineSeconds
+        value: 86400
+      - op: replace
+        path: /spec/jobTemplate/spec/template/spec/restartPolicy
+        value: Never
+      - op: replace
+        path: /spec/jobTemplate/spec/template/spec/containers/0/command
+        value: ["bash", "/scripts/restore.sh"]
+      - op: add
+        path: /spec/jobTemplate/spec/template/spec/containers/0/env/-
+        value:
+          name: JOB_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.labels['batch.kubernetes.io/job-name']
+      - op: add
+        path: /spec/jobTemplate/spec/template/spec/containers/0/env/-
+        value:
+          name: POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+      - op: add
+        path: /spec/jobTemplate/spec/template/spec/containers/0/volumeMounts/-
+        value:
+          name: backup-scripts
+          mountPath: /scripts
+          readOnly: true
+      - op: replace
+        path: /spec/jobTemplate/spec/template/spec/containers/1/command
+        value: ["bash", "/scripts/sidecar.sh"]
+      - op: add
+        path: /spec/jobTemplate/spec/template/spec/containers/1/volumeMounts/-
+        value:
+          name: backup-scripts
+          mountPath: /scripts
+          readOnly: true
+      - op: add
+        path: /spec/jobTemplate/spec/template/spec/volumes/-
+        value:
+          name: backup-scripts
+          configMap:
+            name: mongodb-backup-scripts
   # Switch ingress to nginx + vinylvault.cloudforge.cc
   - target:
       kind: Ingress
