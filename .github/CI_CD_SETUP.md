@@ -206,6 +206,26 @@ env:
 - Builds and pushes Docker images for backend, BFF, frontend
 - Tags images with `latest-staging` (develop branch) or `latest-production` (main branch)
 - Also tags with commit SHA for reference
+- Runs tests and builds on GitHub-hosted `ubuntu-24.04-arm` runners
+- On `main`, the `release` job publishes the production manifests (see below)
+
+## Production Release
+
+A push to `main` releases only if it is the merge of a pull request that `mloitzl` merged. The `release` job:
+
+1. Pins the four images in `infra/k8s/overlays/cloudforge` to the digests built for that commit (in the CI workspace only).
+2. Publishes `infra/k8s` as `oci://ghcr.io/mloitzl/vinylvault-manifests:<sha>`.
+3. Moves the `production` tag to it, unless `main` has moved on.
+
+Flux in the cloudforge cluster pulls the `production` tag; CI holds no cluster credentials. The artifact package must be public. The job does not wait for the rollout.
+
+**Rollback**: point `production` at an earlier release, using a token with `write:packages`:
+
+```bash
+flux tag artifact oci://ghcr.io/mloitzl/vinylvault-manifests:<earlier-sha> --tag production
+```
+
+The next release moves the tag forward again, so revert the faulty change on `main` too.
 
 ### deploy-staging.yml
 
@@ -228,27 +248,9 @@ env:
 - `github-secrets`
 - `github-app-key`
 
-### deploy-production.yml
-
-```yaml
-env:
-  NAMESPACE: vinylvault-production
-  KUSTOMIZE_PATH: infra/k8s/overlays/production
-```
-
-**What it does**:
-- Runs on self-hosted runner (label: `self-hosted`)
-- Triggered manually via workflow_dispatch (requires manual approval)
-- Includes preflight checks for production safety
-- Verifies all Kubernetes secrets exist
-- Optionally auto-rollback on failure
-
-**Additional input parameters**:
-- `auto_rollback` (default: true) - Automatically rollback if deployment fails
-
 ## Setting Up Self-Hosted Runner
 
-The self-hosted runner is already installed with label `self-hosted`. Verify setup:
+Only the PR-to-staging job (`deploy-staging` label) still needs a runner labelled `self-hosted`. Verify setup:
 
 ```bash
 # On the self-hosted runner machine:
@@ -344,14 +346,13 @@ sudo mv kustomize /usr/local/bin/
 
 ### Test production deployment
 
-1. Go to **Actions** tab → **Deploy to Production**
-2. Click **Run workflow** → select branch (main)
-3. Follow the deployment progress
-4. Monitor with:
+1. Merge a pull request into `main`
+2. Check that the **Release to Production** job succeeds
+3. Monitor with:
 
    ```bash
-   kubectl get pods -n vinylvault-production -w
-   kubectl get deployment -n vinylvault-production
+   kubectl get pods -n vinylvault -w
+   kubectl get deployment -n vinylvault -o wide
    ```
 
 ## Troubleshooting
@@ -452,4 +453,4 @@ See `infra/k8s/overlays/staging/SECRETS.md` for complete setup.
 4. ✅ Create Kubernetes secrets in production (via SECRETS.md)
 5. ✅ Test build workflow by pushing to develop
 6. ✅ Test staging deployment (triggered automatically)
-7. ✅ Test production deployment (manual trigger)
+7. ✅ Test production deployment (merge a PR into main)
