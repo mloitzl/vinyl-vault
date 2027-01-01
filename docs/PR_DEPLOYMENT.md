@@ -10,7 +10,7 @@ The PR deployment workflow automatically builds and deploys feature branch image
 - Triggered on: `push` to `main`, `develop`, feature branches + `pull_request` events
 - **PR Images**: Tagged with `pr-{PR_NUMBER}` (e.g., `pr-42`)
 - **Branch Images**:
-  - `main` → `latest-production`
+  - `main` → commit SHA (production deploys by digest)
   - `develop` → `latest-staging`
   - Feature branches → `{commit-sha}`
 - Images are **always pushed** to GHCR
@@ -72,7 +72,7 @@ kubectl rollout status deployment/backend -n vinylvault-staging --timeout=5m
 
 | Trigger | Branch | Tag | Push | Example |
 |---------|--------|-----|------|---------|
-| `push` | `main` | `latest-production` | ✅ | `latest-production` |
+| `push` | `main` | `{commit-sha}` | ✅ | `3e17696` |
 | `push` | `develop` | `latest-staging` | ✅ | `latest-staging` |
 | `push` | feature/* | `{commit-sha}` | ✅ | `3e17696` |
 | `pull_request` | any | `pr-{number}` | ✅ | `pr-42` |

@@ -25,6 +25,7 @@ replicas:
   - name: sync-worker
     count: 2
 
+# The release job replaces these newTag lines with image digests.
 images:
   - name: ghcr.io/mloitzl/vinylvault-backend
     newTag: latest-production
