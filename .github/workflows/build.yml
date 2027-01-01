@@ -32,7 +32,7 @@ jobs:
     name: Build Docker Images
     # Run for PRs, or for direct pushes to main/develop only
     if: github.event_name == 'pull_request' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop'))
-    runs-on: self-hosted
+    runs-on: ubuntu-24.04-arm
     environment: staging
     permissions:
       contents: read
@@ -96,39 +96,101 @@ jobs:
         with:
           context: .
           file: ./infra/Dockerfile.${{ matrix.service }}
-          push: true
+          # Fork PRs get a read-only token, so they build without pushing.
+          push: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
           tags: |
             ${{ steps.image-tag.outputs.image }}:${{ steps.image-tag.outputs.tag }}
             ${{ steps.image-tag.outputs.image }}:${{ steps.image-tag.outputs.commit-tag }}
+            ${{ steps.image-tag.outputs.image }}:${{ github.sha }}
             ${{ steps.image-tag.outputs.latest-tag != '' && format('{0}:{1}', steps.image-tag.outputs.image, steps.image-tag.outputs.latest-tag) || '' }}
           # VITE_* vars must be baked into the frontend bundle at build time
           # (Vite resolves them statically; they cannot come from k8s ConfigMaps).
           build-args: |
             ${{ matrix.service == 'frontend' && format('VITE_LOGROCKET_APP_ID={0}', secrets.VITE_LOGROCKET_APP_ID) || '' }}
             ${{ matrix.service == 'frontend' && format('VITE_OTEL_ENVIRONMENT={0}', steps.image-tag.outputs.otel-env) || '' }}
-          cache-from: type=local,src=/tmp/.buildx-cache-${{ runner.name }}
-          cache-to: type=local,dest=/tmp/.buildx-cache-${{ runner.name }},mode=max
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,scope=${{ matrix.service }},mode=max,ignore-error=true
 
       - name: Image digest
         run: |
           echo "Built image: ${{ steps.image-tag.outputs.image }}:${{ steps.image-tag.outputs.tag }}"
           echo "Commit tag: ${{ steps.image-tag.outputs.image }}:${{ steps.image-tag.outputs.commit-tag }}"
 
-  deploy_production:
-    name: Deploy to Production
-    runs-on: self-hosted
+  # Publishes the manifests, pinned to this commit's image digests, as an OCI
+  # artifact. Flux in the cloudforge cluster follows its "production" tag.
+  release:
+    name: Release to Production
+    runs-on: ubuntu-24.04-arm
     needs: [tests, build]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    environment: Production
+    concurrency:
+      group: release-production
+      cancel-in-progress: false
     permissions:
       contents: read
+      packages: write
+      pull-requests: read
+    env:
+      ARTIFACT: oci://ghcr.io/${{ github.repository_owner }}/vinylvault-manifests
+      RELEASE_MERGER: mloitzl
+      GH_TOKEN: ${{ github.token }}
     steps:
-      - name: Setup Flux CLI
-        uses: fluxcd/flux2/action@main
-        with:
-          version: latest
+      - name: Require a pull request merged by the release owner
+        run: |
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
+            --jq "[.[] | select(.base.ref == \"main\" and .merge_commit_sha == \"$GITHUB_SHA\")][0].number // empty")
+          if [ -z "$pr" ]; then
+            echo "::error::$GITHUB_SHA is not the merge of a pull request into main"
+            exit 1
+          fi
+          merger=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr" --jq '.merged_by.login')
+          if [ "$merger" != "$RELEASE_MERGER" ]; then
+            echo "::error::PR #$pr was merged by $merger, not $RELEASE_MERGER"
+            exit 1
+          fi
 
-      - name: Trigger Flux reconcile
-        run: flux reconcile kustomization vinyl-vault --with-source --timeout=5m
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Log in to Container Registry
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Setup Flux CLI
+        uses: fluxcd/flux2/action@889be9d6cc8afa8ed639e1e1ba4ab678e3b38d8c # v2.9.4
+        with:
+          version: 2.9.4
+
+      - name: Pin image digests
+        run: |
+          file=infra/k8s/overlays/cloudforge/kustomization.yaml
+          for service in backend bff frontend sync-worker; do
+            image="${REGISTRY}/${GITHUB_REPOSITORY_OWNER}/vinylvault-${service}"
+            digest=$(docker buildx imagetools inspect "${image}:${GITHUB_SHA}" --format '{{.Manifest.Digest}}')
+            sed -i "\#name: ${image}\$#{n;s#newTag: .*#digest: ${digest}#;}" "$file"
+            grep -A1 "name: ${image}\$" "$file" | grep -q "digest: ${digest}"
+          done
+
+      - name: Publish manifests
+        run: |
+          flux push artifact "${ARTIFACT}:${GITHUB_SHA}" \
+            --path=./infra/k8s \
+            --source="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
+            --revision="main@sha1:${GITHUB_SHA}"
+
+      - name: Promote to production
+        run: |
+          # A newer commit has its own release; never move "production" backwards.
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+          if [ "$head" != "$GITHUB_SHA" ]; then
+            echo "::notice::main moved to $head; not promoting $GITHUB_SHA"
+            exit 0
+          fi
+          flux tag artifact "${ARTIFACT}:${GITHUB_SHA}" --tag production
 
   deploy_pr_to_staging:
     name: Deploy PR to Staging
