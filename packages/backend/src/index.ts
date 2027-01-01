@@ -23,7 +23,7 @@ import type { GraphQLContext } from './types/context.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
-dotenvConfig({ path: resolve(__dirname, '../../../.env'), debug: true });
+dotenvConfig({ path: resolve(__dirname, '../../../.env'), quiet: true });
 
 // Validate configuration after dotenv loads
 validateConfig();

@@ -8,7 +8,7 @@ import { dirname, resolve } from 'path';
 // Load .env from project root
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
-dotenvConfig({ path: resolve(__dirname, '../../../.env'), debug: true });
+dotenvConfig({ path: resolve(__dirname, '../../../.env'), quiet: true });
 
 // Disable SSL verification in development (for corporate proxies/firewalls)
 if (process.env.NODE_ENV !== 'production') {

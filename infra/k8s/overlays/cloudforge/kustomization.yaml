@@ -1,0 +1,262 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: vinylvault
+
+resources:
+  - ../../base
+  - ../../base/mongodb
+  - mongodb-backup-cronjob.yaml
+  - mongodb-backup-verify-cronjob.yaml
+
+replicas:
+  # 2 replicas for stateless app pods — spread across both server nodes for zero-downtime deploys.
+  - name: backend
+    count: 2
+  - name: bff
+    count: 2
+  - name: frontend
+    count: 2
+  # 3-node Raft quorum (2/3) — works on 2 physical nodes (asymmetric), symmetric HA with 3 nodes.
+  - name: typesense
+    count: 3
+  - name: mongodb
+    count: 3
+  - name: sync-worker
+    count: 2
+
+images:
+  - name: ghcr.io/mloitzl/vinylvault-backend
+    newTag: latest-production
+  - name: ghcr.io/mloitzl/vinylvault-bff
+    newTag: latest-production
+  - name: ghcr.io/mloitzl/vinylvault-frontend
+    newTag: latest-production
+  - name: ghcr.io/mloitzl/vinylvault-sync-worker
+    newTag: latest-production
+  - name: typesense/typesense
+    newTag: 31.0.rc6-arm64-lg-page16
+  - name: mongo
+    newTag: "8.0"
+
+configMapGenerator:
+  - name: mongodb-backup-scripts
+    files:
+      - backup-scripts/common.sh
+      - backup-scripts/backup.sh
+      - backup-scripts/restore.sh
+      - backup-scripts/sidecar.sh
+  - name: app-config
+    behavior: replace
+    literals:
+      - FRONTEND_URL=https://vinylvault.cloudforge.cc
+      - BFF_URL=http://bff.vinylvault.svc.cluster.local:3000
+      - BACKEND_URL=http://backend.vinylvault.svc.cluster.local:4000/graphql
+      - GITHUB_APP_INSTALLATION_URL=https://github.com/apps/vinyl-vault-multiuser/installations/new
+      - GITHUB_CALLBACK_URL=https://vinylvault.cloudforge.cc/auth/github/callback
+      - ENABLE_DISCOGS_INTEGRATION=true
+      - ENABLE_TENANT_FEATURES=true
+      - TYPESENSE_HOST=typesense
+      - TYPESENSE_PORT=8108
+      - TYPESENSE_PROTOCOL=http
+      - TYPESENSE_ENABLED=true
+  - name: otel-config
+    behavior: merge
+    literals:
+      - OTEL_RESOURCE_ATTRIBUTES=deployment.environment=production
+
+patches:
+  # A retry must get a new pod name so its attempt report cannot overwrite a
+  # previous attempt. History limits must not prune Jobs before the 90d TTL.
+  - target:
+      kind: CronJob
+      name: mongodb-backup
+    patch: |-
+      - op: replace
+        path: /spec/successfulJobsHistoryLimit
+        value: 10000
+      - op: replace
+        path: /spec/failedJobsHistoryLimit
+        value: 10000
+      - op: add
+        path: /spec/jobTemplate/metadata
+        value:
+          labels:
+            vinylvault.cloudforge.cc/report-schema: v1
+      - op: replace
+        path: /spec/jobTemplate/spec/ttlSecondsAfterFinished
+        value: 7776000
+      - op: add
+        path: /spec/jobTemplate/spec/activeDeadlineSeconds
+        value: 86400
+      - op: replace
+        path: /spec/jobTemplate/spec/template/spec/restartPolicy
+        value: Never
+      - op: replace
+        path: /spec/jobTemplate/spec/template/spec/containers/0/command
+        value: ["bash", "/scripts/backup.sh"]
+      - op: add
+        path: /spec/jobTemplate/spec/template/spec/containers/0/env/-
+        value:
+          name: JOB_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.labels['batch.kubernetes.io/job-name']
+      - op: add
+        path: /spec/jobTemplate/spec/template/spec/containers/0/env/-
+        value:
+          name: POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+      - op: add
+        path: /spec/jobTemplate/spec/template/spec/containers/0/volumeMounts/-
+        value:
+          name: backup-scripts
+          mountPath: /scripts
+          readOnly: true
+      - op: add
+        path: /spec/jobTemplate/spec/template/spec/volumes/-
+        value:
+          name: backup-scripts
+          configMap:
+            name: mongodb-backup-scripts
+  - target:
+      kind: CronJob
+      name: mongodb-backup-verify
+    patch: |-
+      - op: replace
+        path: /spec/successfulJobsHistoryLimit
+        value: 10000
+      - op: replace
+        path: /spec/failedJobsHistoryLimit
+        value: 10000
+      - op: add
+        path: /spec/jobTemplate/metadata
+        value:
+          labels:
+            vinylvault.cloudforge.cc/report-schema: v1
+      - op: replace
+        path: /spec/jobTemplate/spec/ttlSecondsAfterFinished
+        value: 7776000
+      - op: add
+        path: /spec/jobTemplate/spec/activeDeadlineSeconds
+        value: 86400
+      - op: replace
+        path: /spec/jobTemplate/spec/template/spec/restartPolicy
+        value: Never
+      - op: replace
+        path: /spec/jobTemplate/spec/template/spec/containers/0/command
+        value: ["bash", "/scripts/restore.sh"]
+      - op: add
+        path: /spec/jobTemplate/spec/template/spec/containers/0/env/-
+        value:
+          name: JOB_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.labels['batch.kubernetes.io/job-name']
+      - op: add
+        path: /spec/jobTemplate/spec/template/spec/containers/0/env/-
+        value:
+          name: POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+      - op: add
+        path: /spec/jobTemplate/spec/template/spec/containers/0/volumeMounts/-
+        value:
+          name: backup-scripts
+          mountPath: /scripts
+          readOnly: true
+      - op: replace
+        path: /spec/jobTemplate/spec/template/spec/containers/1/command
+        value: ["bash", "/scripts/sidecar.sh"]
+      - op: add
+        path: /spec/jobTemplate/spec/template/spec/containers/1/volumeMounts/-
+        value:
+          name: backup-scripts
+          mountPath: /scripts
+          readOnly: true
+      - op: add
+        path: /spec/jobTemplate/spec/template/spec/volumes/-
+        value:
+          name: backup-scripts
+          configMap:
+            name: mongodb-backup-scripts
+  # Switch ingress to nginx + vinylvault.cloudforge.cc
+  - target:
+      kind: Ingress
+      name: vinylvault-ingress
+    patch: |-
+      - op: replace
+        path: /metadata/annotations
+        value:
+          cert-manager.io/cluster-issuer: letsencrypt-production
+          nginx.ingress.kubernetes.io/ssl-redirect: "false"
+      - op: replace
+        path: /spec/ingressClassName
+        value: nginx
+      - op: replace
+        path: /spec/tls/0/hosts/0
+        value: vinylvault.cloudforge.cc
+      - op: replace
+        path: /spec/tls/0/secretName
+        value: vinylvault-cloudforge-cc-tls
+      - op: replace
+        path: /spec/rules/0/host
+        value: vinylvault.cloudforge.cc
+
+  # Use local-path for Typesense PVC — Typesense has built-in Raft HA, no need for Longhorn replication.
+  - target:
+      kind: StatefulSet
+      name: typesense
+    patch: |-
+      - op: add
+        path: /spec/volumeClaimTemplates/0/spec/storageClassName
+        value: local-path
+
+  # Use local-path for MongoDB PVC — MongoDB RS provides its own replication, Longhorn adds unnecessary I/O overhead.
+  - target:
+      kind: StatefulSet
+      name: mongodb
+    patch: |-
+      - op: add
+        path: /spec/volumeClaimTemplates/0/spec/storageClassName
+        value: local-path
+
+  # Enforce one pod per node for stateless deployments.
+  # DoNotSchedule guarantees pods never co-locate, so losing any single node
+  # always leaves at least one replica running.
+  - target:
+      kind: Deployment
+    patch: |-
+      - op: add
+        path: /spec/template/spec/topologySpreadConstraints
+        value:
+          - maxSkew: 1
+            topologyKey: kubernetes.io/hostname
+            whenUnsatisfiable: DoNotSchedule
+            labelSelector: {}
+            matchLabelKeys:
+              - app
+
+  # Add GHCR imagePullSecret to all app Deployments
+  - target:
+      kind: Deployment
+    patch: |-
+      - op: add
+        path: /spec/template/spec/imagePullSecrets
+        value:
+          - name: ghcr-pull-secret
+
+  # Homelab HPA: min=2 ensures one pod survives any single node loss.
+  # max=3 allows HPA to scale to fill all 3 nodes under load.
+  - target:
+      kind: HorizontalPodAutoscaler
+    patch: |-
+      - op: replace
+        path: /spec/minReplicas
+        value: 2
+      - op: replace
+        path: /spec/maxReplicas
+        value: 3
