@@ -6,17 +6,7 @@ Quick commands for common CI/CD operations.
 
 ### Trigger Build & Staging Deployment
 
-```bash
-# Make a change on develop branch
-echo "# Update" >> README.md
-git add README.md
-git commit -m "chore: trigger build and staging deployment"
-git push origin develop
-
-# Watch in GitHub Actions
-# 1. Actions → Build Docker Images (3-5 min)
-# 2. Actions → Deploy to Staging (auto-triggered)
-```
+Add the `deploy-staging` label to a pull request into `main`. See [docs/PR_DEPLOYMENT.md](../docs/PR_DEPLOYMENT.md).
 
 ### Trigger Production Deployment
 

@@ -1,0 +1,56 @@
+# Initiates the single-member replica set that change streams require.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: mongodb-rs-init-single
+  annotations:
+    # Job templates are immutable; let Flux recreate the job when this changes.
+    kustomize.toolkit.fluxcd.io/force: enabled
+spec:
+  backoffLimit: 12
+  activeDeadlineSeconds: 900
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: rs-init
+          image: mongo
+          env:
+            - name: MONGODB_ROOT_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: mongodb-secrets
+                  key: MONGODB_ROOT_USERNAME
+            - name: MONGODB_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: mongodb-secrets
+                  key: MONGODB_ROOT_PASSWORD
+          command:
+            - sh
+            - -ec
+            - |
+              NAMESPACE=$(cat /var/run/secrets/kubernetes.io/serviceaccount/namespace)
+              HOST="mongodb-0.mongodb-headless.${NAMESPACE}.svc.cluster.local:27017"
+              run() {
+                mongo --quiet --host "$HOST" -u "$MONGODB_ROOT_USERNAME" -p "$MONGODB_ROOT_PASSWORD" \
+                  --authenticationDatabase admin --eval "$1"
+              }
+              until run 'quit(db.adminCommand({ping: 1}).ok ? 0 : 1)'; do
+                echo "Waiting for ${HOST}..."
+                sleep 5
+              done
+              run "
+                var status = rs.status();
+                if (status.ok !== 1) {
+                  if (status.codeName !== 'NotYetInitialized') throw new Error(status.errmsg);
+                  var result = rs.initiate({_id: 'rs0', members: [{_id: 0, host: '${HOST}'}]});
+                  if (result.ok !== 1) throw new Error(result.errmsg);
+                }
+              "
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi

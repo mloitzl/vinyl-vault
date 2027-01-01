@@ -1,4 +1,8 @@
 # Staging Environment Secrets
+#
+# OUTDATED: staging now runs on infra1 and its secrets are SOPS-encrypted in
+# mloitzl/cloudforge (gitops/clusters/infra1/vinylvault-staging/). Do not create
+# them with kubectl. See docs/PR_DEPLOYMENT.md.
 # 
 # These secrets must be created manually in the vinylvault-staging namespace
 # before deploying the application.
