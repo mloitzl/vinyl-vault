@@ -16,15 +16,13 @@ echo "🚀 Deploying branch '${BRANCH}' to staging environment"
 echo ""
 
 # Determine image tag based on branch
-if [ "$BRANCH" = "main" ]; then
-  IMAGE_TAG="latest-production"
-elif [ "$BRANCH" = "develop" ]; then
+if [ "$BRANCH" = "develop" ]; then
   IMAGE_TAG="latest-staging"
 else
-  # For feature branches, use commit SHA
+  # For main and feature branches, use commit SHA
   COMMIT_SHA=$(git rev-parse --short HEAD)
   IMAGE_TAG="$COMMIT_SHA"
-  echo "⚠️  Note: Feature branch detected, using commit SHA: $IMAGE_TAG"
+  echo "⚠️  Note: Using commit SHA: $IMAGE_TAG"
   echo "   Make sure this commit has been pushed and images are built!"
   echo ""
 fi

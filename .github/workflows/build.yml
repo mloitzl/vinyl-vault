@@ -67,8 +67,8 @@ jobs:
           COMMIT_SHA=$(git rev-parse --short HEAD)
 
           if [ "$BRANCH" = "main" ]; then
-            TAG="latest-production"
-            LATEST_TAG="latest-production"
+            TAG="$COMMIT_SHA"
+            LATEST_TAG=""
             OTEL_ENV="demo"
           elif [ "$BRANCH" = "develop" ]; then
             TAG="latest-staging"

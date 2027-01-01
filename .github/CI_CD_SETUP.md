@@ -204,7 +204,7 @@ env:
 **What it does**:
 - Uses automatic `GITHUB_TOKEN` to authenticate with ghcr.io
 - Builds and pushes Docker images for backend, BFF, frontend
-- Tags images with `latest-staging` (develop branch) or `latest-production` (main branch)
+- Tags images with `latest-staging` (develop branch and PRs); production deploys by digest, so `main` has no moving image tag
 - Also tags with commit SHA for reference
 - Runs tests and builds on GitHub-hosted `ubuntu-24.04-arm` runners
 - On `main`, the `release` job publishes the production manifests (see below)
