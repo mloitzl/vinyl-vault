@@ -20,13 +20,13 @@ overlays/
 
 ### Staging Environment
 
+Applied by Flux on the infra1 cluster; do not `kubectl apply` it (the staging commands further down are outdated). See [docs/PR_DEPLOYMENT.md](../../../docs/PR_DEPLOYMENT.md).
+
 - **Namespace**: `vinylvault-staging`
-- **Domain**: `vinylvault.antisocializer.org`
-- **Replicas**: 2 per service (backend, BFF, frontend)
-- **HPA**: 2-3 replicas (scale based on load)
-- **Image Tag**: `latest-staging`
-- **Resources**: Standard (256Mi/250m CPU requests, 512Mi/500m CPU limits)
-- **MongoDB**: Single replica StatefulSets (deployed in Phase 3)
+- **Domain**: `vinylvault.loitzl.com`
+- **Replicas**: 1 per service, no HPA
+- **Images**: digests of the deployed PR
+- **MongoDB**: 4.4, single-member replica set
 - **GitHub Apps**: Separate staging OAuth App and GitHub App
 
 ### Production Environment

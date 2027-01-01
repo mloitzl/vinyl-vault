@@ -12,7 +12,7 @@ env:
 jobs:
     test-frontend:
         name: Frontend Tests
-        runs-on: self-hosted
+        runs-on: ubuntu-24.04-arm
         permissions:
             contents: read
 
@@ -50,7 +50,7 @@ jobs:
 
     test-backend:
         name: Backend Tests
-        runs-on: self-hosted
+        runs-on: ubuntu-24.04-arm
         services:
             mongodb:
                 image: mongo:4.4.6
@@ -104,7 +104,7 @@ jobs:
 
     test-bff:
         name: BFF Tests
-        runs-on: self-hosted
+        runs-on: ubuntu-24.04-arm
         permissions:
             contents: read
 
@@ -136,7 +136,7 @@ jobs:
 
     test-summary:
         name: Test Summary
-        runs-on: self-hosted
+        runs-on: ubuntu-24.04-arm
         needs: [test-frontend, test-backend, test-bff]
         if: always()
         permissions:
@@ -156,7 +156,7 @@ jobs:
                   fi
 
             - name: Post test summary comment
-              if: github.event_name == 'pull_request'
+              if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
               uses: actions/github-script@v7
               with:
                   script: |

@@ -204,87 +204,32 @@ env:
 **What it does**:
 - Uses automatic `GITHUB_TOKEN` to authenticate with ghcr.io
 - Builds and pushes Docker images for backend, BFF, frontend
-- Tags images with `latest-staging` (develop branch) or `latest-production` (main branch)
+- Tags images with `latest-staging` (develop branch and PRs); production deploys by digest, so `main` has no moving image tag
 - Also tags with commit SHA for reference
+- Runs tests and builds on GitHub-hosted `ubuntu-24.04-arm` runners
+- On `main`, the `release` job publishes the production manifests (see below)
 
-### deploy-staging.yml
+## Production Release
 
-```yaml
-env:
-  NAMESPACE: vinylvault-staging
-  KUSTOMIZE_PATH: infra/k8s/overlays/staging
-```
+A push to `main` releases only if it is the merge of a pull request that `mloitzl` merged. The `release` job:
 
-**What it does**:
-- Runs on self-hosted runner (label: `self-hosted`)
-- Uses kubeconfig from `$KUBECONFIG` environment variable
-- Verifies all Kubernetes secrets exist before deploying
-- Deploys with kustomize
-- Waits for rollout and runs smoke tests
+1. Pins the four images in `infra/k8s/overlays/cloudforge` to the digests built for that commit (in the CI workspace only).
+2. Publishes `infra/k8s` as `oci://ghcr.io/mloitzl/vinylvault-manifests:<sha>`.
+3. Moves the `production` tag to it, unless `main` has moved on.
 
-**Kubernetes secrets verified**:
-- `app-secrets`
-- `mongodb-secrets`
-- `github-secrets`
-- `github-app-key`
+Flux in the cloudforge cluster pulls the `production` tag; CI holds no cluster credentials. The artifact package must be public. The job does not wait for the rollout.
 
-### deploy-production.yml
-
-```yaml
-env:
-  NAMESPACE: vinylvault-production
-  KUSTOMIZE_PATH: infra/k8s/overlays/production
-```
-
-**What it does**:
-- Runs on self-hosted runner (label: `self-hosted`)
-- Triggered manually via workflow_dispatch (requires manual approval)
-- Includes preflight checks for production safety
-- Verifies all Kubernetes secrets exist
-- Optionally auto-rollback on failure
-
-**Additional input parameters**:
-- `auto_rollback` (default: true) - Automatically rollback if deployment fails
-
-## Setting Up Self-Hosted Runner
-
-The self-hosted runner is already installed with label `self-hosted`. Verify setup:
+**Rollback**: point `production` at an earlier release, using a token with `write:packages`:
 
 ```bash
-# On the self-hosted runner machine:
-echo $KUBECONFIG
-kubectl cluster-info
-
-# Should show cluster connection details
+flux tag artifact oci://ghcr.io/mloitzl/vinylvault-manifests:<earlier-sha> --tag production
 ```
 
-### Ensure runner has:
+The next release moves the tag forward again, so revert the faulty change on `main` too.
 
-```bash
-# Check installations
-which kubectl
-which kustomize
-echo $KUBECONFIG
+## Staging Deployment
 
-# kubectl version
-kubectl version --client
-
-# kustomize version
-kustomize version
-```
-
-If any are missing:
-
-```bash
-# Install kubectl
-curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/darwin/arm64/kubectl"
-chmod +x kubectl
-sudo mv kubectl /usr/local/bin/
-
-# Install kustomize
-curl -s "https://raw.githubusercontent.com/kubernetes-sigs/kustomize/master/hack/install_kustomize.sh" | bash
-sudo mv kustomize /usr/local/bin/
-```
+PRs into `main` labelled `deploy-staging` are deployed to infra1 by Flux. No self-hosted runner, kubeconfig secret, or manually created Kubernetes secret is needed, so the `KUBECONFIG` and secret-creation steps in this guide do not apply to staging. See [docs/PR_DEPLOYMENT.md](../docs/PR_DEPLOYMENT.md).
 
 ## Quick Checklist
 
@@ -344,14 +289,13 @@ sudo mv kustomize /usr/local/bin/
 
 ### Test production deployment
 
-1. Go to **Actions** tab → **Deploy to Production**
-2. Click **Run workflow** → select branch (main)
-3. Follow the deployment progress
-4. Monitor with:
+1. Merge a pull request into `main`
+2. Check that the **Release to Production** job succeeds
+3. Monitor with:
 
    ```bash
-   kubectl get pods -n vinylvault-production -w
-   kubectl get deployment -n vinylvault-production
+   kubectl get pods -n vinylvault -w
+   kubectl get deployment -n vinylvault -o wide
    ```
 
 ## Troubleshooting
@@ -452,4 +396,4 @@ See `infra/k8s/overlays/staging/SECRETS.md` for complete setup.
 4. ✅ Create Kubernetes secrets in production (via SECRETS.md)
 5. ✅ Test build workflow by pushing to develop
 6. ✅ Test staging deployment (triggered automatically)
-7. ✅ Test production deployment (manual trigger)
+7. ✅ Test production deployment (merge a PR into main)

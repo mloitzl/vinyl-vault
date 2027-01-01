@@ -6,35 +6,11 @@ Quick commands for common CI/CD operations.
 
 ### Trigger Build & Staging Deployment
 
-```bash
-# Make a change on develop branch
-echo "# Update" >> README.md
-git add README.md
-git commit -m "chore: trigger build and staging deployment"
-git push origin develop
-
-# Watch in GitHub Actions
-# 1. Actions → Build Docker Images (3-5 min)
-# 2. Actions → Deploy to Staging (auto-triggered)
-```
+Add the `deploy-staging` label to a pull request into `main`. See [docs/PR_DEPLOYMENT.md](../docs/PR_DEPLOYMENT.md).
 
 ### Trigger Production Deployment
 
-1. Go to GitHub repository
-2. Click **Actions** tab
-3. Select **Deploy to Production** workflow
-4. Click **Run workflow** dropdown
-5. Select **main** branch
-6. Click **Run workflow** button
-7. Wait for preflight checks to pass
-8. Review approval gate
-9. Production deployment begins
-
-Or from command line:
-
-```bash
-gh workflow run deploy-production.yml --ref main
-```
+Merge a pull request into `main` (must be merged by `mloitzl`). See "Production Release" in [CI_CD_SETUP.md](CI_CD_SETUP.md), including rollback.
 
 ## 🔍 Monitoring Deployments
 
