@@ -1,6 +1,26 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { render, screen } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { Header } from './Header';
+
+vi.mock('../contexts/AuthContext', () => ({
+  useAuth: () => ({ user: null, isLoading: false, login: vi.fn(), availableTenants: [] }),
+}));
+vi.mock('./UserDropdownMenu', () => ({ UserDropdownMenu: () => null }));
 
 describe('Header - Component Refactoring Verification', () => {
+  it('links the logo and title to the home page', () => {
+    render(
+      <MemoryRouter initialEntries={['/browse']}>
+        <Header />
+      </MemoryRouter>
+    );
+
+    const link = screen.getByRole('link', { name: /Vinyl Vault/ });
+    expect(link.getAttribute('href')).toBe('/');
+    expect(link.textContent).toContain('💿');
+  });
+
   it('should use Button component for login button', () => {
     // LoginButton function now renders:
     // <Button variant="primary" onClick={onClick} className="flex items-center gap-2">
