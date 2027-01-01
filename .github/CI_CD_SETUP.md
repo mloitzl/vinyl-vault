@@ -227,66 +227,9 @@ flux tag artifact oci://ghcr.io/mloitzl/vinylvault-manifests:<earlier-sha> --tag
 
 The next release moves the tag forward again, so revert the faulty change on `main` too.
 
-### deploy-staging.yml
+## Staging Deployment
 
-```yaml
-env:
-  NAMESPACE: vinylvault-staging
-  KUSTOMIZE_PATH: infra/k8s/overlays/staging
-```
-
-**What it does**:
-- Runs on self-hosted runner (label: `self-hosted`)
-- Uses kubeconfig from `$KUBECONFIG` environment variable
-- Verifies all Kubernetes secrets exist before deploying
-- Deploys with kustomize
-- Waits for rollout and runs smoke tests
-
-**Kubernetes secrets verified**:
-- `app-secrets`
-- `mongodb-secrets`
-- `github-secrets`
-- `github-app-key`
-
-## Setting Up Self-Hosted Runner
-
-Only the PR-to-staging job (`deploy-staging` label) still needs a runner labelled `self-hosted`. Verify setup:
-
-```bash
-# On the self-hosted runner machine:
-echo $KUBECONFIG
-kubectl cluster-info
-
-# Should show cluster connection details
-```
-
-### Ensure runner has:
-
-```bash
-# Check installations
-which kubectl
-which kustomize
-echo $KUBECONFIG
-
-# kubectl version
-kubectl version --client
-
-# kustomize version
-kustomize version
-```
-
-If any are missing:
-
-```bash
-# Install kubectl
-curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/darwin/arm64/kubectl"
-chmod +x kubectl
-sudo mv kubectl /usr/local/bin/
-
-# Install kustomize
-curl -s "https://raw.githubusercontent.com/kubernetes-sigs/kustomize/master/hack/install_kustomize.sh" | bash
-sudo mv kustomize /usr/local/bin/
-```
+PRs into `main` labelled `deploy-staging` are deployed to infra1 by Flux. No self-hosted runner, kubeconfig secret, or manually created Kubernetes secret is needed, so the `KUBECONFIG` and secret-creation steps in this guide do not apply to staging. See [docs/PR_DEPLOYMENT.md](../docs/PR_DEPLOYMENT.md).
 
 ## Quick Checklist
 

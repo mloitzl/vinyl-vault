@@ -76,7 +76,7 @@ jobs:
             OTEL_ENV="staging"
           elif [ "${{ github.event_name }}" = "pull_request" ]; then
             TAG="pr-${{ github.event.pull_request.number }}"
-            LATEST_TAG="latest-staging"
+            LATEST_TAG=""
             OTEL_ENV="staging"
           else
             TAG="$COMMIT_SHA"
@@ -192,119 +192,102 @@ jobs:
           fi
           flux tag artifact "${ARTIFACT}:${GITHUB_SHA}" --tag production
 
-  deploy_pr_to_staging:
+  # Publishes the staging overlay for a PR labelled "deploy-staging". Flux on the
+  # infra1 cluster follows the artifact's "staging" tag and reports the rollout
+  # back as a commit status.
+  release_staging:
     name: Deploy PR to Staging
-    runs-on: self-hosted
+    runs-on: ubuntu-24.04-arm
     needs: [tests, build]
-    if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'deploy-staging')
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.base_ref == 'main' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      contains(github.event.pull_request.labels.*.name, 'deploy-staging')
+    environment:
+      name: staging
+      url: https://vinylvault.loitzl.com
+    concurrency:
+      group: release-staging
+      cancel-in-progress: false
     permissions:
       contents: read
-      packages: read
-      issues: write
-      pull-requests: write
+      packages: write
+      pull-requests: read
+      statuses: read
     env:
-      REGISTRY: ghcr.io
-      KUBE_NAMESPACE: vinylvault-staging
-      KUSTOMIZE_PATH: infra/k8s/overlays/staging
+      ARTIFACT: oci://ghcr.io/${{ github.repository_owner }}/vinylvault-manifests
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      PR_HEAD: ${{ github.event.pull_request.head.sha }}
+      GH_TOKEN: ${{ github.token }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - name: Set up kubectl
-        uses: azure/setup-kubectl@v3
+      - name: Log in to Container Registry
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
 
-      - name: Determine commit image tag
-        id: commit-tag
+      - name: Setup Flux CLI
+        uses: fluxcd/flux2/action@889be9d6cc8afa8ed639e1e1ba4ab678e3b38d8c # v2.9.4
+        with:
+          version: 2.9.4
+
+      - name: Pin image digests
         run: |
-          COMMIT_SHA=$(git rev-parse --short HEAD)
-          echo "image_tag=${COMMIT_SHA}" >> $GITHUB_OUTPUT
-          echo "IMAGE_TAG=${COMMIT_SHA}" >> $GITHUB_ENV
+          file=infra/k8s/overlays/staging/kustomization.yaml
+          for service in backend bff frontend sync-worker; do
+            image="${REGISTRY}/${GITHUB_REPOSITORY_OWNER}/vinylvault-${service}"
+            digest=$(docker buildx imagetools inspect "${image}:${GITHUB_SHA}" --format '{{.Manifest.Digest}}')
+            sed -i "\#name: ${image}\$#{n;s#newTag: .*#digest: ${digest}#;}" "$file"
+            grep -A1 "name: ${image}\$" "$file" | grep -q "digest: ${digest}"
+          done
 
-      - name: Preview Kustomize manifests with commit tag
+      - name: Publish and promote
+        id: publish
         run: |
-          IMAGE_TAG=${{ steps.commit-tag.outputs.image_tag }}
-          cp ${{ env.KUSTOMIZE_PATH }}/kustomization.yaml ${{ env.KUSTOMIZE_PATH }}/kustomization.yaml.bak
-          sed -i "s/newTag: latest-staging/newTag: \"${IMAGE_TAG}\"/g" ${{ env.KUSTOMIZE_PATH }}/kustomization.yaml
-          echo "=== Staging Manifests Preview (tag: ${IMAGE_TAG}) ==="
-          kubectl kustomize ${{ env.KUSTOMIZE_PATH }} | head -50
+          tag="pr-${PR_NUMBER}-${PR_HEAD}"
+          digest=$(flux push artifact "${ARTIFACT}:${tag}" \
+            --path=./infra/k8s \
+            --source="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
+            --revision="pr-${PR_NUMBER}@sha1:${PR_HEAD}" \
+            --output=json | jq -er '.digest')
 
-      - name: Apply manifests to staging
-        run: |
-          kubectl apply -k ${{ env.KUSTOMIZE_PATH }}
-          echo "✓ Kustomize apply completed"
-
-      - name: Restore kustomization.yaml
-        if: always()
-        run: |
-          if [ -f "${{ env.KUSTOMIZE_PATH }}/kustomization.yaml.bak" ]; then
-            cp ${{ env.KUSTOMIZE_PATH }}/kustomization.yaml.bak ${{ env.KUSTOMIZE_PATH }}/kustomization.yaml
-            rm ${{ env.KUSTOMIZE_PATH }}/kustomization.yaml.bak
+          # A newer push has its own run; never move "staging" backwards.
+          head=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.head.sha')
+          if [ "$head" != "$PR_HEAD" ]; then
+            echo "::notice::PR moved to $head; not deploying $PR_HEAD"
+            exit 0
           fi
+          flux tag artifact "${ARTIFACT}:${tag}" --tag staging
 
-      - name: Wait for rollout
+          # Must match commitStatusExpr of the Flux Provider on infra1.
+          hex=${digest#sha256:}
+          echo "status=flux/vinylvault-staging/${hex:0:12}" >> "$GITHUB_OUTPUT"
+
+      - name: Wait for Flux
+        if: steps.publish.outputs.status != ''
+        env:
+          STATUS: ${{ steps.publish.outputs.status }}
         run: |
-          kubectl rollout status deployment/backend -n ${{ env.KUBE_NAMESPACE }} --timeout=10m
-          kubectl rollout status deployment/bff -n ${{ env.KUBE_NAMESPACE }} --timeout=10m
-          kubectl rollout status deployment/frontend -n ${{ env.KUBE_NAMESPACE }} --timeout=10m
-
-      - name: Post deployment comment
-        uses: actions/github-script@v7
-        with:
-          script: |
-            github.rest.issues.createComment({
-              issue_number: context.issue.number,
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              body: `✅ PR deployed to Staging using image tag \`${{ steps.commit-tag.outputs.image_tag }}\`\n\nView staging at: https://vinylvault.antisocializer.org`
-            })
-
-      - name: Collect diagnostics on failure
-        if: failure()
-        run: |
-          set -o pipefail
-          {
-            echo "Namespace: ${{ env.KUBE_NAMESPACE }}"
-            echo "\n== Deployments =="
-            kubectl get deploy -n ${{ env.KUBE_NAMESPACE }} -o wide || true
-            echo "\n== Pods (last 20) =="
-            kubectl get pods -n ${{ env.KUBE_NAMESPACE }} --sort-by=.status.startTime | tail -n 20 || true
-            echo "\n== Backend describe =="
-            kubectl describe deploy/backend -n ${{ env.KUBE_NAMESPACE }} || true
-            echo "\n== BFF describe =="
-            kubectl describe deploy/bff -n ${{ env.KUBE_NAMESPACE }} || true
-            echo "\n== Frontend describe =="
-            kubectl describe deploy/frontend -n ${{ env.KUBE_NAMESPACE }} || true
-            echo "\n== Recent events =="
-            kubectl get events -n ${{ env.KUBE_NAMESPACE }} --sort-by=.lastTimestamp | tail -n 50 || true
-          } > deploy_error.txt
-
-      - name: Post deployment failure comment
-        if: failure()
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const fs = require('fs');
-            let details = '';
-            try {
-              details = fs.readFileSync('deploy_error.txt', 'utf8');
-            } catch (e) {
-              details = 'No diagnostics captured.';
-            }
-            const maxLen = 3000; // avoid overly long comments
-            const snippet = details.length > maxLen ? details.slice(0, maxLen) + '\n\n... (truncated)' : details;
-
-            const body = [
-              `❌ Deployment to Staging failed for tag \`${process.env.IMAGE_TAG || 'unknown'}\`.`,
-              '',
-              'Diagnostics (truncated):',
-              '```\n' + snippet + '\n```',
-              '',
-              `Check workflow logs: https://github.com/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`
-            ].join('\n');
-
-            github.rest.issues.createComment({
-              issue_number: context.issue.number,
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              body
-            })
+          for attempt in $(seq 1 90); do
+            state=$(gh api "repos/$GITHUB_REPOSITORY/commits/$PR_HEAD/statuses?per_page=100" \
+              --jq "[.[] | select(.context == \"$STATUS\")][0].state // empty") || state=""
+            case "$state" in
+              success)
+                curl --fail --silent --show-error --retry 5 --retry-delay 10 --retry-all-errors \
+                  https://vinylvault.loitzl.com/health
+                exit 0
+                ;;
+              failure | error)
+                echo "::error::Flux could not roll out this build on infra1"
+                exit 1
+                ;;
+            esac
+            sleep 10
+          done
+          echo "::error::Flux reported no result within 15 minutes"
+          exit 1
