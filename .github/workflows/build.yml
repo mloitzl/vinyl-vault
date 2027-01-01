@@ -256,10 +256,14 @@ jobs:
             --revision="pr-${PR_NUMBER}@sha1:${PR_HEAD}" \
             --output=json | jq -er '.digest')
 
-          # A newer push has its own run; never move "staging" backwards.
-          head=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.head.sha')
-          if [ "$head" != "$PR_HEAD" ]; then
-            echo "::notice::PR moved to $head; not deploying $PR_HEAD"
+          # This run may have queued for a while: deploy only if the PR is still
+          # eligible. A newer push has its own run.
+          eligible=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" | jq \
+            --arg head "$PR_HEAD" --arg repo "$GITHUB_REPOSITORY" \
+            '.state == "open" and .base.ref == "main" and .head.repo.full_name == $repo
+             and .head.sha == $head and any(.labels[]; .name == "deploy-staging")')
+          if [ "$eligible" != "true" ]; then
+            echo "::notice::PR #$PR_NUMBER changed since this run started; not deploying $PR_HEAD"
             exit 0
           fi
           flux tag artifact "${ARTIFACT}:${tag}" --tag staging
